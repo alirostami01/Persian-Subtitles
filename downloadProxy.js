@@ -145,7 +145,7 @@ function findSubtitleEntry(entries) {
 async function downloadProxy(req, res) {
     const { token } = req.params;
     if (!token) return res.status(400).send('No subtitle ID provided');
-    if (!process.env.API_KEY) return res.status(500).send('Server configuration error');
+    if (!config.hasApiKey()) return res.status(500).send('Server configuration error: SubSource API key missing');
 
     try {
         const downloadUrl = `${API_BASE_URL}/subtitles/${encodeURIComponent(token)}/download`;
@@ -155,7 +155,7 @@ async function downloadProxy(req, res) {
             url: downloadUrl,
             responseType: 'arraybuffer',
             timeout: config.LONG_TIMEOUT,
-            headers: { 'X-API-Key': process.env.API_KEY }
+            headers: config.getApiHeaders()
         });
 
         const zip = new AdmZip(response.data);

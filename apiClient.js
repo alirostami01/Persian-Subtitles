@@ -76,13 +76,32 @@ async function apiRequest({
     retries = 3
 }) {
     let lastError;
+    const isSubSource = typeof url === 'string' && url.includes('api.subsource.net');
+
+    // If SubSource request lacks X-API-Key, attach the next rotated key automatically
+    let requestHeaders = { ...headers };
+    if (isSubSource && !requestHeaders['X-API-Key'] && config.hasApiKey()) {
+        requestHeaders = { ...requestHeaders, ...config.getApiHeaders() };
+    }
 
     for (let attempt = 0; attempt <= retries; attempt++) {
+        // If retrying a SubSource request after a 429 Rate Limit, rotate to next available key
+        if (attempt > 0 && isSubSource && lastError?.response?.status === 429) {
+            const previousKey = requestHeaders['X-API-Key'];
+            if (previousKey) {
+                config.markKeyRateLimited(previousKey, 60000);
+            }
+            requestHeaders = { ...requestHeaders, ...config.getApiHeaders() };
+            console.warn(
+                `[apiClient] SubSource 429 rate limit encountered. Switched to next API key for retry attempt ${attempt}/${retries}.`
+            );
+        }
+
         try {
             return await axios({
                 method,
                 url,
-                headers,
+                headers: requestHeaders,
                 params,
                 responseType,
                 timeout,
@@ -97,7 +116,11 @@ async function apiRequest({
                 throw error;
             }
 
-            const backoff = 300 * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
+            const isKeySwitchRetry = isSubSource && error.response?.status === 429 && config.API_KEYS.length > 1;
+            const backoff = isKeySwitchRetry
+                ? 100 + Math.floor(Math.random() * 200)
+                : 300 * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
+
             console.warn(
                 `Request failed (${error.code || `HTTP ${error.response && error.response.status}`}) for ${method.toUpperCase()} ${url}. ` +
                 `Retrying in ${backoff}ms (attempt ${attempt + 1}/${retries})`

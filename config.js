@@ -5,7 +5,15 @@
  * Supports clustering and high-concurrency deployment scenarios.
  */
 
-require('dotenv').config();
+try {
+    require('dotenv').config();
+} catch (_) {}
+const keyManager = require('./keyManager');
+
+// If process.env.API_KEY is not set directly, populate it with primary key for legacy compatibility
+if (!process.env.API_KEY && keyManager.hasApiKey()) {
+    process.env.API_KEY = keyManager.getPrimaryApiKey();
+}
 
 module.exports = {
     // Server network configuration
@@ -17,8 +25,15 @@ module.exports = {
     LONG_TIMEOUT: parseInt(process.env.LONG_TIMEOUT, 10) || 60000,
     SHORT_TIMEOUT: parseInt(process.env.SHORT_TIMEOUT, 10) || 15000,
     
-    // API authentication
-    API_KEY: process.env.API_KEY,
+    // API authentication and multi-key rotation
+    API_KEY: keyManager.getPrimaryApiKey() || process.env.API_KEY,
+    API_KEYS: keyManager.getApiKeys(),
+    getNextApiKey: (env) => keyManager.getNextApiKey(env),
+    getApiHeaders: (env) => keyManager.getApiHeaders(env),
+    markKeyRateLimited: (key, durationMs) => keyManager.markRateLimited(key, durationMs),
+    hasApiKey: (env) => keyManager.hasApiKey(env),
+    maskKey: (key) => keyManager.maskKey(key),
+    keyManager,
     
     // Clustering configuration (number of CPU cores to use)
     CLUSTER_ENABLED: process.env.CLUSTER_ENABLED === 'true',

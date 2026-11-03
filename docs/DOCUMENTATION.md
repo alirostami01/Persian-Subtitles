@@ -222,7 +222,7 @@ module.exports = {
 
 | متغیر | پیش‌فرض | کجا مصرف می‌شود | توضیح |
 |-------|---------|------------------|-------|
-| `API_KEY` | — | `subtitlesHandler.js`, `downloadProxy.js` | کلید SubSource در هدر `X-API-Key`؛ اگر نباشد پاسخ `{ subtitles: [] }` |
+| `API_KEY` / `API_KEYS` | — | `keyManager.js`, `subtitlesHandler.js`, `downloadProxy.js`, `worker.js` | کلید(های) SubSource در هدر `X-API-Key`؛ پشتیبانی از چند کلید (جدا شده با کاما یا `API_KEY_1..5`) با چرخش نوبتی (Round-Robin) |
 | `PORT` | `7000` | `addon.js` (`listen`), `subtitlesHandler.js` (URL) | پورت سرور و بخشی از URL لینک زیرنویس |
 | `SERVER_IP` | `127.0.0.1` | `addon.js` (لاگ نصب), `subtitlesHandler.js` (URL) | آدرس/دامنه‌ی عمومی در URL هر زیرنویس |
 | `LONG_TIMEOUT` | `60000` | `apiClient.js` (پیش‌فرض timeout), `downloadProxy.js` | تایم‌اوت درخواست‌ها به SubSource (ms) |

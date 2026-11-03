@@ -77,13 +77,13 @@ function dedupeSubtitles(subtitles) {
     });
 }
 
-async function fetchAllSubtitles(movieId, headers) {
+async function fetchAllSubtitles(movieId) {
     const all = [];
     const seenIds = new Set();
 
     for (let page = 1; page <= MAX_PAGES; page += 1) {
         const url = `${API_BASE_URL}/subtitles?movieId=${encodeURIComponent(movieId)}&language=${PERSIAN_LANG_CODE}&sort=rating&limit=${PAGE_SIZE}&page=${page}`;
-        const response = await apiRequest({ url, headers });
+        const response = await apiRequest({ url, headers: config.getApiHeaders() });
         const data = response?.data?.data;
         if (!response?.data?.success || !Array.isArray(data) || data.length === 0) break;
 
@@ -127,12 +127,10 @@ async function subtitlesHandler(args) {
     const { type, id } = args;
     let imdbId, season, episode;
 
-    if (!process.env.API_KEY) {
-        console.error('API Key is missing from .env file.');
+    if (!config.hasApiKey()) {
+        console.error('SubSource API Key is missing from configuration / .env file.');
         return { subtitles: [] };
     }
-
-    const API_HEADERS = { 'X-API-Key': process.env.API_KEY };
 
     if (type === 'series') {
         [imdbId, season, episode] = id.split(':');
@@ -152,7 +150,7 @@ async function subtitlesHandler(args) {
 
                 if (mediaName) {
                     const searchUrl = `${API_BASE_URL}/movies/search?searchType=text&q=${encodeURIComponent(mediaName)}&season=${encodeURIComponent(season)}`;
-                    const movieSearch = await apiRequest({ url: searchUrl, headers: API_HEADERS });
+                    const movieSearch = await apiRequest({ url: searchUrl, headers: config.getApiHeaders() });
                     if (movieSearch?.data?.success && Array.isArray(movieSearch.data.data)) {
                         movieId = selectBestMovieId(movieSearch.data.data, season);
                         console.log(`Primary search selected movieId: ${movieId}`);
@@ -165,7 +163,7 @@ async function subtitlesHandler(args) {
 
         if (!movieId) {
             const searchUrl = `${API_BASE_URL}/movies/search?searchType=imdb&imdb=${encodeURIComponent(imdbId)}`;
-            const movieSearch = await apiRequest({ url: searchUrl, headers: API_HEADERS });
+            const movieSearch = await apiRequest({ url: searchUrl, headers: config.getApiHeaders() });
             if (movieSearch?.data?.success && Array.isArray(movieSearch.data.data)) {
                 movieId = selectBestMovieId(movieSearch.data.data, season);
             }
@@ -176,7 +174,7 @@ async function subtitlesHandler(args) {
             return { subtitles: [] };
         }
 
-        const allSubtitles = await fetchAllSubtitles(movieId, API_HEADERS);
+        const allSubtitles = await fetchAllSubtitles(movieId);
         if (!allSubtitles.length) {
             console.log(`No Persian subtitles found for movieId: ${movieId}`);
             return { subtitles: [] };

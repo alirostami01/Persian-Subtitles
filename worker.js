@@ -29,9 +29,76 @@ function withCors(response) {
   return new Response(response.body, { status: response.status, headers });
 }
 
-async function fetchWithRetry(url, options = {}, retries = 3) {
+let workerKeyIndex = Math.floor(Math.random() * 1000);
+const workerRateLimitedKeys = new Map();
+
+function extractApiKeys(env) {
+  if (!env) return [];
+  const keys = [];
+  const addKey = val => {
+    if (typeof val !== 'string') return;
+    const parts = val.split(/[,;\n\r]+/);
+    for (const part of parts) {
+      const trimmed = part.trim().replace(/^['"]|['"]$/g, '');
+      if (trimmed && !keys.includes(trimmed)) keys.push(trimmed);
+    }
+  };
+
+  if (env.API_KEYS) addKey(env.API_KEYS);
+  if (env.API_KEY) addKey(env.API_KEY);
+  if (env.SUBSOURCE_API_KEYS) addKey(env.SUBSOURCE_API_KEYS);
+  if (env.SUBSOURCE_API_KEY) addKey(env.SUBSOURCE_API_KEY);
+
+  for (let i = 1; i <= 50; i += 1) {
+    if (env[`API_KEY_${i}`]) addKey(env[`API_KEY_${i}`]);
+    if (env[`SUBSOURCE_API_KEY_${i}`]) addKey(env[`SUBSOURCE_API_KEY_${i}`]);
+  }
+  return keys;
+}
+
+function markKeyRateLimited(key, durationMs = 60000) {
+  if (!key || typeof key !== 'string') return;
+  workerRateLimitedKeys.set(key, Date.now() + durationMs);
+}
+
+function cleanExpiredCooldowns() {
+  const now = Date.now();
+  for (const [key, expiry] of workerRateLimitedKeys.entries()) {
+    if (now >= expiry) workerRateLimitedKeys.delete(key);
+  }
+}
+
+function getNextApiKey(env) {
+  const allKeys = extractApiKeys(env);
+  if (!allKeys.length) return null;
+  if (allKeys.length === 1) return allKeys[0];
+
+  cleanExpiredCooldowns();
+  const availableKeys = allKeys.filter(k => !workerRateLimitedKeys.has(k));
+  const keysToUse = availableKeys.length > 0 ? availableKeys : allKeys;
+
+  const key = keysToUse[workerKeyIndex % keysToUse.length];
+  workerKeyIndex = (workerKeyIndex + 1) % keysToUse.length;
+  return key;
+}
+
+function apiHeaders(env) {
+  const key = getNextApiKey(env);
+  return { Accept: 'application/json', 'X-API-Key': key || '' };
+}
+
+async function fetchWithRetry(url, options = {}, retries = 3, env = null) {
   let lastError;
+  const isSubSource = typeof url === 'string' && url.includes('api.subsource.net');
+
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (attempt > 0 && isSubSource && lastError?.status === 429 && env) {
+      const prevKey = options.headers?.['X-API-Key'];
+      if (prevKey) markKeyRateLimited(prevKey, 60000);
+      options.headers = { ...options.headers, ...apiHeaders(env) };
+      console.warn(`[Worker] Retrying SubSource request (attempt ${attempt}/${retries}) with rotated API key...`);
+    }
+
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), options.timeout || DEFAULT_TIMEOUT_MS);
     try {
@@ -39,24 +106,25 @@ async function fetchWithRetry(url, options = {}, retries = 3) {
       clearTimeout(timeout);
       if (response.ok || ![429, 500, 502, 503, 504].includes(response.status) || attempt === retries) return response;
       lastError = new Error(`HTTP ${response.status}`);
+      lastError.status = response.status;
     } catch (error) {
       clearTimeout(timeout);
       lastError = error;
       if (attempt === retries) throw error;
     }
-    await new Promise(resolve => setTimeout(resolve, 300 * (2 ** attempt) + Math.floor(Math.random() * 200)));
+    const isRateLimitSwitch = isSubSource && lastError?.status === 429 && extractApiKeys(env).length > 1;
+    const backoff = isRateLimitSwitch
+      ? 100 + Math.floor(Math.random() * 200)
+      : 300 * (2 ** attempt) + Math.floor(Math.random() * 200);
+    await new Promise(resolve => setTimeout(resolve, backoff));
   }
   throw lastError;
 }
 
-async function fetchJson(url, options = {}) {
-  const response = await fetchWithRetry(url, options);
+async function fetchJson(url, options = {}, env = null) {
+  const response = await fetchWithRetry(url, options, 3, env);
   if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
   return response.json();
-}
-
-function apiHeaders(env) {
-  return { Accept: 'application/json', 'X-API-Key': env.API_KEY || '' };
 }
 
 function parseStremioId(type, id) {
@@ -84,8 +152,7 @@ function selectBestMovieId(results, season) {
 }
 
 async function getMovieId(type, imdbId, season, env) {
-  const headers = apiHeaders(env);
-  if (!env.API_KEY) throw new Error('API_KEY is not configured');
+  if (extractApiKeys(env).length === 0) throw new Error('API_KEY is not configured');
 
   if (type === 'series') {
     try {
@@ -93,7 +160,7 @@ async function getMovieId(type, imdbId, season, env) {
       const mediaName = meta?.meta?.name;
       if (mediaName) {
         const url = `${API_BASE_URL}/movies/search?searchType=text&q=${encodeURIComponent(mediaName)}&season=${encodeURIComponent(season)}`;
-        const result = await fetchJson(url, { headers });
+        const result = await fetchJson(url, { headers: apiHeaders(env) }, env);
         if (result?.success && Array.isArray(result.data) && result.data.length) return selectBestMovieId(result.data, season);
       }
     } catch (error) {
@@ -102,7 +169,7 @@ async function getMovieId(type, imdbId, season, env) {
   }
 
   const url = `${API_BASE_URL}/movies/search?searchType=imdb&imdb=${encodeURIComponent(imdbId)}`;
-  const result = await fetchJson(url, { headers });
+  const result = await fetchJson(url, { headers: apiHeaders(env) }, env);
   return selectBestMovieId(result?.data, season);
 }
 
@@ -167,12 +234,12 @@ function dedupeSubtitles(subtitles) {
   });
 }
 
-async function fetchAllSubtitles(movieId, headers) {
+async function fetchAllSubtitles(movieId, env) {
   const all = [];
   const seenIds = new Set();
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     const url = `${API_BASE_URL}/subtitles?movieId=${encodeURIComponent(movieId)}&language=${PERSIAN_LANG_CODE}&sort=rating&limit=${PAGE_SIZE}&page=${page}`;
-    const result = await fetchJson(url, { headers });
+    const result = await fetchJson(url, { headers: apiHeaders(env) }, env);
     const data = result?.data;
     if (!result?.success || !Array.isArray(data) || !data.length) break;
 
@@ -195,12 +262,16 @@ async function fetchAllSubtitles(movieId, headers) {
 async function subtitlesHandler(type, id, env, origin) {
   const { imdbId, season, episode } = parseStremioId(type, id);
   if (!imdbId || !imdbId.startsWith('tt')) return { subtitles: [] };
+  if (extractApiKeys(env).length === 0) {
+    console.error('SubSource API key is not configured');
+    return { subtitles: [] };
+  }
 
   try {
     const movieId = await getMovieId(type, imdbId, season, env);
     if (!movieId) return { subtitles: [] };
 
-    const allSubtitles = await fetchAllSubtitles(movieId, apiHeaders(env));
+    const allSubtitles = await fetchAllSubtitles(movieId, env);
     if (!allSubtitles.length) return { subtitles: [] };
 
     let subtitles = allSubtitles;
@@ -405,13 +476,13 @@ function addPromoTextToSubtitle(srtContent, promoText, durationSeconds, position
 
 async function downloadProxy(token, env) {
   if (!token) return new Response('No subtitle ID provided', { status: 400 });
-  if (!env.API_KEY) return new Response('Server configuration error', { status: 500 });
+  if (extractApiKeys(env).length === 0) return new Response('Server configuration error: API key missing', { status: 500 });
 
   try {
     const response = await fetchWithRetry(`${API_BASE_URL}/subtitles/${encodeURIComponent(token)}/download`, {
       headers: apiHeaders(env),
       timeout: env.LONG_TIMEOUT ? Number(env.LONG_TIMEOUT) : DEFAULT_TIMEOUT_MS
-    });
+    }, 3, env);
     if (!response.ok) return new Response('Failed to download subtitle archive', { status: response.status });
 
     const archive = await response.arrayBuffer();

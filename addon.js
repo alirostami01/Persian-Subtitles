@@ -6,7 +6,9 @@
  * with optimized request handling and efficient resource management.
  */
 
-require('dotenv').config();
+try {
+    require('dotenv').config();
+} catch (_) {}
 
 const { addonBuilder, getRouter } = require('stremio-addon-sdk');
 const express = require('express');
@@ -98,6 +100,12 @@ server = app.listen(config.PORT, '0.0.0.0', () => {
     console.log(`===========================================`);
     console.log(`Server listening on port: ${config.PORT}`);
     console.log(`Available CPU cores: ${cpuCores}`);
+    const keyCount = config.API_KEYS.length;
+    if (keyCount > 0) {
+        console.log(`SubSource API keys: ${keyCount} active (round-robin rotation enabled)`);
+    } else {
+        console.warn(`⚠️ Warning: No SubSource API key found in configuration!`);
+    }
     console.log(`Install URL: http://${config.SERVER_IP}:${config.PORT}/manifest.json`);
     console.log(`Health check: http://${config.SERVER_IP}:${config.PORT}/health`);
     console.log(`===========================================\n`);
