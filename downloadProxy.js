@@ -2,6 +2,9 @@ const AdmZip = require('adm-zip');
 const iconv = require('iconv-lite');
 const config = require('./config');
 const { apiRequest } = require('./apiClient');
+const MemoryCache = require('./memoryCache');
+
+const downloadCache = new MemoryCache(86400 * 7, 5000); // 7 days, up to 5000 files
 
 const API_BASE_URL = 'https://api.subsource.net/api/v1';
 
@@ -147,6 +150,15 @@ async function downloadProxy(req, res) {
     if (!token) return res.status(400).send('No subtitle ID provided');
     if (!config.hasApiKey()) return res.status(500).send('Server configuration error: SubSource API key missing');
 
+    const cachedSrt = downloadCache.get(token);
+    if (cachedSrt) {
+        console.log(`[Cache HIT] Subtitle download ${token} served from memory cache`);
+        res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
+        res.setHeader('Content-Disposition', `inline; filename="subtitle-${token}.srt"`);
+        res.setHeader('Cache-Control', 'public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400');
+        return res.send(cachedSrt);
+    }
+
     try {
         const downloadUrl = `${API_BASE_URL}/subtitles/${encodeURIComponent(token)}/download`;
         console.log(`Proxying subtitle download: ${token}`);
@@ -188,8 +200,10 @@ async function downloadProxy(req, res) {
             }
         }
 
+        downloadCache.set(token, subtitleContent);
         res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
         res.setHeader('Content-Disposition', `inline; filename="subtitle-${token}.srt"`);
+        res.setHeader('Cache-Control', 'public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400');
         res.send(subtitleContent);
         console.log(`Successfully sent subtitle ${token}: ${subtitleEntry.entryName}`);
     } catch (error) {

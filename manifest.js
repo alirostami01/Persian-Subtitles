@@ -1,6 +1,6 @@
 const manifest = {
   "id": "org.alirostami.subtitles.persian",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "Persian Subtitles",
   "author": "Ali Rostami",
   contactEmail: 'rostami.ali@gmail.com',

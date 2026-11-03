@@ -1,5 +1,9 @@
 const config = require('./config');
 const { apiRequest } = require('./apiClient');
+const MemoryCache = require('./memoryCache');
+
+const subtitlesCache = new MemoryCache(config.CACHE_TTL || 21600); // 6 hours
+const movieIdCache = new MemoryCache(86400); // 24 hours
 
 const API_BASE_URL = 'https://api.subsource.net/api/v1';
 const PERSIAN_LANG_CODE = 'farsi_persian';
@@ -132,6 +136,13 @@ async function subtitlesHandler(args) {
         return { subtitles: [] };
     }
 
+    const cacheKey = `${type}:${id}`;
+    const cachedSubtitles = subtitlesCache.get(cacheKey);
+    if (cachedSubtitles) {
+        console.log(`[Cache HIT] Subtitles for ${cacheKey} served from memory cache (${cachedSubtitles.subtitles.length} items)`);
+        return cachedSubtitles;
+    }
+
     if (type === 'series') {
         [imdbId, season, episode] = id.split(':');
     } else {
@@ -139,9 +150,13 @@ async function subtitlesHandler(args) {
     }
 
     try {
-        let movieId = null;
+        const movieCacheKey = `${imdbId}:${season || ''}`;
+        let movieId = movieIdCache.get(movieCacheKey);
+        if (movieId) {
+            console.log(`[Cache HIT] MovieId for ${movieCacheKey}: ${movieId}`);
+        }
 
-        if (type === 'series') {
+        if (!movieId && type === 'series') {
             try {
                 const metaRes = await apiRequest({
                     url: `https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(imdbId)}.json`
@@ -171,12 +186,16 @@ async function subtitlesHandler(args) {
 
         if (!movieId) {
             console.log('Unable to find a SubSource movieId.');
+            subtitlesCache.set(cacheKey, { subtitles: [] }, 300);
             return { subtitles: [] };
         }
+
+        movieIdCache.set(movieCacheKey, movieId, 86400);
 
         const allSubtitles = await fetchAllSubtitles(movieId);
         if (!allSubtitles.length) {
             console.log(`No Persian subtitles found for movieId: ${movieId}`);
+            subtitlesCache.set(cacheKey, { subtitles: [] }, 300);
             return { subtitles: [] };
         }
 
@@ -198,7 +217,9 @@ async function subtitlesHandler(args) {
         }));
 
         console.log(`Successfully prepared ${finalSubtitles.length} subtitles.`);
-        return { subtitles: finalSubtitles };
+        const result = { subtitles: finalSubtitles };
+        subtitlesCache.set(cacheKey, result, finalSubtitles.length > 0 ? (config.CACHE_TTL || 21600) : 300);
+        return result;
     } catch (error) {
         console.error('Error in subtitlesHandler:', error.message);
         return { subtitles: [] };

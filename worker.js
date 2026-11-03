@@ -151,8 +151,18 @@ function selectBestMovieId(results, season) {
   return scored[0]?.item?.movieId ?? null;
 }
 
+const workerMovieIdCache = new Map();
+
 async function getMovieId(type, imdbId, season, env) {
   if (extractApiKeys(env).length === 0) throw new Error('API_KEY is not configured');
+
+  const cacheKey = `${imdbId}:${season || ''}`;
+  const cached = workerMovieIdCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiry) {
+    return cached.movieId;
+  }
+
+  let movieId = null;
 
   if (type === 'series') {
     try {
@@ -161,16 +171,26 @@ async function getMovieId(type, imdbId, season, env) {
       if (mediaName) {
         const url = `${API_BASE_URL}/movies/search?searchType=text&q=${encodeURIComponent(mediaName)}&season=${encodeURIComponent(season)}`;
         const result = await fetchJson(url, { headers: apiHeaders(env) }, env);
-        if (result?.success && Array.isArray(result.data) && result.data.length) return selectBestMovieId(result.data, season);
+        if (result?.success && Array.isArray(result.data) && result.data.length) {
+          movieId = selectBestMovieId(result.data, season);
+        }
       }
     } catch (error) {
       console.warn('Series name search failed:', error.message);
     }
   }
 
-  const url = `${API_BASE_URL}/movies/search?searchType=imdb&imdb=${encodeURIComponent(imdbId)}`;
-  const result = await fetchJson(url, { headers: apiHeaders(env) }, env);
-  return selectBestMovieId(result?.data, season);
+  if (!movieId) {
+    const url = `${API_BASE_URL}/movies/search?searchType=imdb&imdb=${encodeURIComponent(imdbId)}`;
+    const result = await fetchJson(url, { headers: apiHeaders(env) }, env);
+    movieId = selectBestMovieId(result?.data, season);
+  }
+
+  if (movieId) {
+    workerMovieIdCache.set(cacheKey, { movieId, expiry: Date.now() + 86400000 }); // 24 hours
+  }
+
+  return movieId;
 }
 
 function normalizeReleaseInfo(releaseInfo) {
@@ -503,7 +523,7 @@ async function downloadProxy(token, env) {
       headers: {
         'content-type': 'application/x-subrip; charset=utf-8',
         'content-disposition': `inline; filename="subtitle-${token}.srt"`,
-        'cache-control': 'private, max-age=300'
+        'cache-control': 'public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400'
       }
     }));
   } catch (error) {
@@ -527,7 +547,7 @@ async function getAsset(pathname, request, env) {
   return env.ASSETS.fetch(new Request(assetUrl, request));
 }
 
-async function handleRequest(request, env) {
+async function handleRequest(request, env, ctx) {
   const url = new URL(request.url);
   if (request.method === 'OPTIONS') return withCors(new Response(null, { status: 204 }));
   if (request.method !== 'GET') return new Response('Method Not Allowed', { status: 405 });
@@ -539,22 +559,69 @@ async function handleRequest(request, env) {
   if (path === '/manifest.json') return json(getManifest(url.origin), 200, { 'cache-control': 'public, max-age=300' });
   if (path === '/logo.png') return getAsset('/logo.png', request, env);
 
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const cacheKey = new Request(url.toString(), { method: 'GET' });
+
+  if (cache) {
+    try {
+      const cached = await cache.match(cacheKey);
+      if (cached) {
+        return withCors(cached);
+      }
+    } catch (e) {
+      console.warn('Cache match error:', e.message);
+    }
+  }
+
+  let response;
+
   const downloadMatch = path.match(/^\/download\/([^/]+)$/);
-  if (downloadMatch) return downloadProxy(decodeURIComponent(downloadMatch[1]), env);
+  if (downloadMatch) {
+    response = await downloadProxy(decodeURIComponent(downloadMatch[1]), env);
+  }
 
   const directSubtitleMatch = path.match(/^\/(movie|series)\/([^/]+?)(?:\.json)?$/);
-  if (directSubtitleMatch) return json(await subtitlesHandler(directSubtitleMatch[1], decodeURIComponent(directSubtitleMatch[2]), env, url.origin));
+  if (!response && directSubtitleMatch) {
+    const data = await subtitlesHandler(directSubtitleMatch[1], decodeURIComponent(directSubtitleMatch[2]), env, url.origin);
+    const ttl = data.subtitles && data.subtitles.length > 0 ? 21600 : 300;
+    response = json(data, 200, {
+      'cache-control': `public, max-age=${ttl}, s-maxage=${ttl}, stale-while-revalidate=86400`
+    });
+  }
 
   const stremioSubtitleMatch = path.match(/^\/subtitles\/(movie|series)\/([^/]+)(?:\/.*)?$/);
-  if (stremioSubtitleMatch) return json(await subtitlesHandler(stremioSubtitleMatch[1], decodeURIComponent(stremioSubtitleMatch[2]), env, url.origin));
+  if (!response && stremioSubtitleMatch) {
+    const data = await subtitlesHandler(stremioSubtitleMatch[1], decodeURIComponent(stremioSubtitleMatch[2]), env, url.origin);
+    const ttl = data.subtitles && data.subtitles.length > 0 ? 21600 : 300;
+    response = json(data, 200, {
+      'cache-control': `public, max-age=${ttl}, s-maxage=${ttl}, stale-while-revalidate=86400`
+    });
+  }
 
-  return new Response('Not Found', { status: 404 });
+  if (!response) {
+    return new Response('Not Found', { status: 404 });
+  }
+
+  if (cache && response.status === 200) {
+    try {
+      const toCache = response.clone();
+      if (ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(cache.put(cacheKey, toCache));
+      } else {
+        await cache.put(cacheKey, toCache);
+      }
+    } catch (e) {
+      console.warn('Cache put error:', e.message);
+    }
+  }
+
+  return response;
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
-      return await handleRequest(request, env);
+      return await handleRequest(request, env, ctx);
     } catch (error) {
       console.error('Unhandled Worker error:', error);
       return json({ error: 'Internal Server Error' }, 500);

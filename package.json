@@ -1,6 +1,6 @@
 {
   "name": "Persian Subtitles",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "High-performance Persian subtitles add-on for Stremio with clustering support for handling thousands of concurrent users",
   "main": "server.js",
   "scripts": {

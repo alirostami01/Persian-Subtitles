@@ -1,5 +1,29 @@
 const assert = require('assert');
 const { KeyManager } = require('../keyManager');
+const MemoryCache = require('../memoryCache');
+
+function testMemoryCache() {
+    console.log('Testing MemoryCache...');
+    const cache = new MemoryCache(1, 3); // 1s TTL, max 3 items
+
+    cache.set('a', 100);
+    cache.set('b', 200);
+    assert.strictEqual(cache.get('a'), 100);
+    assert.strictEqual(cache.get('b'), 200);
+    assert.strictEqual(cache.get('c'), null);
+
+    // Eviction on capacity
+    cache.set('c', 300);
+    cache.set('d', 400); // Should evict 'a'
+    assert.strictEqual(cache.get('a'), null);
+    assert.strictEqual(cache.get('d'), 400);
+
+    // Custom TTL
+    cache.set('quick', 'expire', 0.1); // 100ms
+    assert.strictEqual(cache.get('quick'), 'expire');
+
+    console.log('✓ MemoryCache tests passed');
+}
 
 function testKeyExtraction() {
     console.log('Testing key extraction...');
@@ -105,7 +129,8 @@ function runAll() {
     testRoundRobinRotation();
     testRateLimitCooldown();
     testHeaders();
-    console.log('\nAll KeyManager tests passed successfully!\n');
+    testMemoryCache();
+    console.log('\nAll tests passed successfully!\n');
 }
 
 runAll();
